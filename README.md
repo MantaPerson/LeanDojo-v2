@@ -3,23 +3,56 @@
 LeanDojo-v2 is an end-to-end framework for training, evaluating, and deploying AI-assisted theorem provers for Lean 4. It combines repository tracing, lifelong dataset management, retrieval-augmented agents, Hugging Face fine-tuning, and external inference APIs into one toolkit.
 
 
+## Edits made to this fork
+- lean_dojo_v2
+  - lean_dojo
+    - lean.py: None, not relevant for us at this point.
+    - trace.py
+      - Added comment
+    - ExtractData.lean
+      - New
+        - TODO: ADD structuredState extraction function
+      - visitTacticInfo
+        - added structuredStateBefore/After extraction
+    - dataset.py
+    - cache.py: None.
+    - traced_data.py
+
+
 ## Table of Contents
 
-1. [Overview](#overview)
-2. [Key Features](#key-features)
-3. [Repository Layout](#repository-layout)
-4. [Requirements](#requirements)
-5. [Installation](#installation)
-6. [Environment Setup](#environment-setup)
-7. [Quick Start](#quick-start)
-8. [Working with Agents and Trainers](#working-with-agents-and-trainers)
-9. [Tracing and Dataset Generation](#tracing-and-dataset-generation)
-10. [LeanProgress Step-Prediction](#leanprogress-step-prediction)
-11. [Proving Theorems](#proving-theorems)
-12. [Testing](#testing)
-13. [Troubleshooting & Tips](#troubleshooting--tips)
-14. [Contributing](#contributing)
-15. [License](#license)
+- [LeanDojo-v2](#leandojo-v2)
+  - [Edits made to this fork](#edits-made-to-this-fork)
+  - [Table of Contents](#table-of-contents)
+  - [Overview](#overview)
+  - [Key Features](#key-features)
+  - [Repository Layout](#repository-layout)
+  - [Requirements](#requirements)
+  - [Installation](#installation)
+    - [Option 1: From PyPI](#option-1-from-pypi)
+    - [Option 2: From Source (development)](#option-2-from-source-development)
+  - [Environment Setup](#environment-setup)
+  - [Quick Start](#quick-start)
+  - [Tracing and Dataset Generation](#tracing-and-dataset-generation)
+  - [Working with Agents and Trainers](#working-with-agents-and-trainers)
+    - [Agents](#agents)
+      - [`HFAgent`](#hfagent)
+      - [`ExternalAgent`](#externalagent)
+      - [`LeanAgent`](#leanagent)
+    - [Trainers](#trainers)
+      - [Supervised Fine-Tuning (`SFTTrainer`)](#supervised-fine-tuning-sfttrainer)
+      - [GRPO Trainer (`GRPOTrainer`)](#grpo-trainer-grpotrainer)
+      - [Retrieval Trainer (`RetrievalTrainer`)](#retrieval-trainer-retrievaltrainer)
+  - [LeanProgress Step-Prediction](#leanprogress-step-prediction)
+  - [Proving Theorems](#proving-theorems)
+    - [`HFProver`](#hfprover)
+    - [`ExternalProver`](#externalprover)
+    - [`RetrievalProver`](#retrievalprover)
+    - [Proof Methods](#proof-methods)
+  - [Testing](#testing)
+  - [Troubleshooting \& Tips](#troubleshooting--tips)
+  - [Contributing](#contributing)
+  - [License](#license)
 
 
 ## Overview
