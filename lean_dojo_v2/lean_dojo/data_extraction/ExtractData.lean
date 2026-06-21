@@ -29,6 +29,9 @@ The trace of a tactic.
 structure TacticTrace where
   stateBefore: String
   stateAfter: String
+  -- Added structuredState to trace
+  structuredStateBefore: Json  -- JSON proof state at the start of the tactic
+  structuredStateAfter: Json  -- JSON proof state at the end of the tactic
   pos: String.Pos.Raw      -- Start position of the tactic.
   endPos: String.Pos.Raw   -- End position of the tactic.
 deriving ToJson
@@ -59,6 +62,14 @@ deriving ToJson
 
 
 abbrev TraceM := StateT Trace MetaM
+
+
+namespace Logging
+private def logDebug (msg : String) : IO Unit := do
+  if (← IO.getEnv "LEAN_DOJO_DEBUG").isSome then
+    IO.eprintln s!"DEBUG: {msg}"
+
+end Logging
 
 
 namespace Pp
@@ -112,6 +123,7 @@ private def ppGoal (mvarId : MVarId) : MetaM String := do
           let s := s ++ fmtElem.group.pretty
           return ([], none, s)
       let (varNames, type?, s) ← lctx.foldlM (init := ([], none, "")) fun (varNames, prevType?, s) (localDecl : LocalDecl) =>
+         -- for structuredStateBefore/After we want to keep these by default
          if localDecl.isAuxDecl || localDecl.isImplementationDetail then
            -- Ignore auxiliary declarations and implementation details.
            return (varNames, prevType?, s)
@@ -135,6 +147,141 @@ def ppGoals (ctx : ContextInfo) (goals : List MVarId) : IO String :=
 
 
 end Pp
+
+
+-- Structured extraction of the proof state into a JSON file
+namespace StructuredState
+
+private def addLine (s : String) : String :=
+  if s.isEmpty then s else s ++ "\n"
+
+private def binderInfoToString : BinderInfo → String
+  -- Binder types
+  | .default        => "default"
+  | .implicit       => "implicit"
+  | .strictImplicit => "strictImplicit"
+  | .instImplicit   => "instImplicit"
+
+private def localDeclKindToString : LocalDeclKind → String
+  -- kinds of localDecl, see: https://lean-lang.org/doc/api/Lean/LocalContext.html#Lean.LocalDeclKind
+  | .default    => "default"
+  | .implDetail => "implDetail"  -- e.g. only locally defined functions of form ``fun f``
+  | .auxDecl    => "auxDecl"  -- mainly used for recursive functions, stand in for the function name that is defined
+
+
+  /--
+  A local declaration is any information like x := 3 or x : Nat, i.e. info in the local context of a goal
+  localDecl is differentiated into constants and let's, see: https://lean-lang.org/doc/api/Lean/LocalContext.html#Lean.LocalDecl
+  constant local declaration
+    matches cdecl typ which always has index, fvarId, userName, type, bi, and kind
+
+    index: local context index (enumeration)
+    fvarId: free variable ID for matching number to definition, this is done with lctx's fvarIdToDecl
+    userName: user facing name
+    type: Lean Expr
+    bi: binder info like type, see above
+    kind: kind of localDecl, see above
+
+  let local declaration
+    does not have binder info as it is a let binding
+    additionally has the following info:
+
+    value: value of the let expr, e.g. 3
+    nondep: some ldecls are treated like cdecls internally based on this flag, not sure exactly how important
+
+  -/
+private def upLocalDeclRaw : LocalDecl → MetaM String  -- we need MetaM for pretty print
+  | .cdecl index fvarId userName type bi kind => do
+    let typeFmt ← Meta.ppExpr type  -- The actual Lean ``Expr``
+    return s!"LocalDecl.cdecl index={index} fvarId={fvarId.name} userName={userName} binderInfo={binderInfoToString bi} kind={localDeclKindToString kind} type={typeFmt.pretty}"
+  -- let declaration e.g. x : Nat x = 3
+  | .ldecl index fvarId userName type value nondep kind => do
+    let typeFmt ← Meta.ppExpr type
+    let valueFmt ← Meta.ppExpr value
+    return s!"LocalDecl.ldecl index={index} fvarId={fvarId.name} userName={userName} nondep={nondep} kind={localDeclKindToString kind} type={typeFmt.pretty} value={valueFmt.pretty}"
+
+private def upLocalContextRaw (lctx : LocalContext) : MetaM String :=  -- we need MetaM for pretty print
+  lctx.foldlM (init := "") fun s localDecl => do  -- start with localDecl from first
+    let localDeclStr ← upLocalDeclRaw localDecl  -- create string for single localDecl (cdecl or ldecl)
+    return addLine s ++ localDeclStr  -- accumulate in string s with newline after each localDecl
+
+private def jsonGoal (mvarId : MVarId) : MetaM String := do
+  match (← getMCtx).findDecl? mvarId with
+  | none          => return "unknown goal"
+  | some mvarDecl =>
+    let lctx           := mvarDecl.lctx
+
+    -- considers the current goals local context as the entire context there is (prevents alien context)
+    Meta.withLCtx lctx mvarDecl.localInstances do
+      let lctxStr ← upLocalContextRaw lctx
+      Logging.logDebug s!"local context:\n{lctxStr}"
+      return lctxStr
+
+    -- let indent         := 2
+    -- let lctx           := lctx.sanitizeNames.run' { options := (← getOptions) }
+    -- Meta.withLCtx lctx mvarDecl.localInstances do
+    --   -- The followint two `let rec`s are being used to control the generated code size.
+    --   -- Then should be remove after we rewrite the compiler in Lean
+    --   let rec pushPending (ids : List Name) (type? : Option Expr) (s : String) : MetaM String := do
+    --     if ids.isEmpty then
+    --       return s
+    --     else
+    --       let s := addLine s
+    --       match type? with
+    --       | none      => return s
+    --       | some type =>
+    --         let typeFmt ← Meta.ppExpr type
+    --         return (s ++ (Format.joinSep ids.reverse (format " ") ++ " :" ++ Format.nest indent (Format.line ++ typeFmt)).group).pretty
+    --   let rec ppVars (varNames : List Name) (prevType? : Option Expr) (s : String) (localDecl : LocalDecl) : MetaM (List Name × Option Expr × String) := do
+    --     match localDecl with
+    --     | .cdecl _ _ varName type _ _ =>
+    --       let varName := varName.simpMacroScopes
+    --       let type ← instantiateMVars type
+    --       if prevType? == none || prevType? == some type then
+    --         return (varName :: varNames, some type, s)
+    --       else do
+    --         let s ← pushPending varNames prevType? s
+    --         return ([varName], some type, s)
+    --     | .ldecl _ _ varName type val _ _ => do
+    --       let varName := varName.simpMacroScopes
+    --       let s ← pushPending varNames prevType? s
+    --       let s  := addLine s
+    --       let type ← instantiateMVars type
+    --       let typeFmt ← Meta.ppExpr type
+    --       let mut fmtElem  := format varName ++ " : " ++ typeFmt
+    --       let val ← instantiateMVars val
+    --       let valFmt ← Meta.ppExpr val
+    --       fmtElem := fmtElem ++ " :=" ++ Format.nest indent (Format.line ++ valFmt)
+    --       let s := s ++ fmtElem.group.pretty
+    --       return ([], none, s)
+    --   let (varNames, type?, s) ← lctx.foldlM (init := ([], none, "")) fun (varNames, prevType?, s) (localDecl : LocalDecl) =>
+    --      -- for structuredStateBefore/After we want to keep these by default
+    --      if localDecl.isAuxDecl || localDecl.isImplementationDetail then
+    --        -- Ignore auxiliary declarations and implementation details.
+    --        return (varNames, prevType?, s)
+    --      else
+    --        ppVars varNames prevType? s localDecl
+    --   let s ← pushPending varNames type? s
+    --   let goalTypeFmt ← Meta.ppExpr (← instantiateMVars mvarDecl.type)
+    --   let goalFmt := Meta.getGoalPrefix mvarDecl ++ Format.nest indent goalTypeFmt
+    --   let s := s ++ "\n" ++ goalFmt.pretty
+    --   match mvarDecl.userName with
+    --   | Name.anonymous => return s
+    --   | name           => return "case " ++ name.eraseMacroScopes.toString ++ "\n" ++ s
+
+-- TODO: Remove Stole this from LeanDojos ppGoals for now, will change where necessary
+def jsonGoals (ctx : ContextInfo) (goals : List MVarId) : IO String := do
+  if goals.isEmpty then
+    Logging.logDebug "goals empty, returning empty JSON"
+    return "{}"
+  else
+    Logging.logDebug "Goals found, creating "
+    let fmt := ctx.runMetaM {} (return Std.Format.prefixJoin "\n\n" (← goals.mapM (jsonGoal ·)))
+    let result := (← fmt).pretty.trimAscii.toString
+    return result
+
+
+end StructuredState
 
 
 namespace Path
@@ -306,6 +453,11 @@ private def visitTacticInfo (ctx : ContextInfo) (ti : TacticInfo) (parent : Info
       let ctxAfter := { ctx with mctx := ti.mctxAfter }
       let stateBefore ← Pp.ppGoals ctxBefore ti.goalsBefore
       let stateAfter ← Pp.ppGoals ctxAfter ti.goalsAfter
+
+      -- we should add the structured state extraction here
+      let structuredStateBefore ← StructuredState.jsonGoals ctxBefore ti.goalsBefore
+      let structuredStateAfter ← StructuredState.jsonGoals ctxAfter ti.goalsAfter
+
       if stateBefore == "no goals" || stateBefore == stateAfter then
         pure ()
       else
@@ -317,6 +469,9 @@ private def visitTacticInfo (ctx : ContextInfo) (ti : TacticInfo) (parent : Info
             trace with tactics := trace.tactics.push {
               stateBefore := stateBefore,
               stateAfter := stateAfter,
+              -- Added structuredState JSON
+              structuredStateBefore := structuredStateBefore,
+              structuredStateAfter := structuredStateAfter,
               pos := posBefore,
               endPos := posAfter,
              }
@@ -490,7 +645,7 @@ Trace all *.lean files in the current directory whose corresponding *.olean file
 def processAllFiles (noDeps : Bool) : IO Unit := do
     let cwd ← IO.currentDir
     assert! cwd.fileName != "lean4"
-    
+
     let mut tasks := #[]
     for path in ← System.FilePath.walkDir cwd do
       if ← shouldProcess path noDeps then

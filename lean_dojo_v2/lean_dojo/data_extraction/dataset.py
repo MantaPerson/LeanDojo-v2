@@ -190,6 +190,8 @@ def export_proofs(
                         "annotated_tactic": tactic.get_annotated_tactic(),
                         "state_before": tactic.state_before,
                         "state_after": tactic.state_after,
+                        "structured_state_before": tactic.structured_state_before,
+                        "structured_state_after": tactic.structured_state_after,
                     }
                     for tactic in theorem.get_traced_tactics()
                     if (tactic.state_before != "no goals" and "·" not in tactic.tactic)

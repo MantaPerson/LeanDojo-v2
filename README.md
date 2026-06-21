@@ -10,13 +10,19 @@ LeanDojo-v2 is an end-to-end framework for training, evaluating, and deploying A
     - trace.py
       - Added comment
     - ExtractData.lean
-      - New
-        - TODO: ADD structuredState extraction function
+      - TODO: ADD structuredState extraction function
+        - Added structured state in TacticTrace and TraceM
+        - Added tracing in visitTacticInfo
+        - Creating JSON AST for proof state
+          - Exporting localDecl in ugly print, i.e. not yet as JSON but as a raw string
       - visitTacticInfo
         - added structuredStateBefore/After extraction
     - dataset.py
     - cache.py: None.
     - traced_data.py
+      - Added structured states for later XML serialization through ast.py
+    - data_extraction
+      - ast.py: Added structured state for XML serialization
 
 
 ## Table of Contents

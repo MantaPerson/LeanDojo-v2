@@ -1302,6 +1302,9 @@ class TacticTacticseq1IndentedNode(Node):
 class TacticTacticseqbracketedNode(Node):
     state_before: Optional[str] = None
     state_after: Optional[str] = None
+    # Added for JSON structure
+    structured_state_before: Optional[str] = None
+    structured_state_after: Optional[str] = None
     tactic: Optional[str] = None
 
     @classmethod
@@ -1565,6 +1568,9 @@ class OtherNode(Node):
     kind: str  # type: ignore
     state_before: Optional[str] = None
     state_after: Optional[str] = None
+    # Added for JSON structure
+    structured_state_before: Optional[str] = None
+    structured_state_after: Optional[str] = None
     tactic: Optional[str] = None
 
     @classmethod
