@@ -22,16 +22,39 @@ deriving instance ToJson for Position
 
 namespace LeanDojo
 
+/--
+Trace of a single localDecl
+-/
+structure LocalDeclarationTrace where
+  index: Nat  -- local context index (enumeration)
+  fvarId: String  -- free variable ID for matching number to definition, this is done with lctx's fvarIdToDecl
+  userName: String  -- user facing name
+  type: String  -- Lean Expr
+  kind: String  -- kind of localDecl, see above
+  bi: Option String  -- cdecl only: binder info like type, see above
+  value: Option String  -- ldecl only: value of the let expr, e.g. 3
+  nondep: Option Bool  -- ldecl only: some ldecls are treated like cdecls internally based on this flag, not sure exactly how important
+deriving ToJson
 
 /--
+Trace of a single goal
+-/
+structure GoalTrace where
+  -- will contain additional info at a later point
+  index: MVarId  -- enumeration of goals
+  lctx: Array LocalDeclarationTrace  -- List of localDecls for this goal, i.e. local context
+deriving ToJson
+
+/--
+
 The trace of a tactic.
 -/
 structure TacticTrace where
   stateBefore: String
   stateAfter: String
   -- Added structuredState to trace
-  structuredStateBefore: Json  -- JSON proof state at the start of the tactic
-  structuredStateAfter: Json  -- JSON proof state at the end of the tactic
+  structuredStateBefore: Array GoalTrace  -- JSON proof state at the start of the tactic
+  structuredStateAfter: Array GoalTrace  -- JSON proof state at the end of the tactic
   pos: String.Pos.Raw      -- Start position of the tactic.
   endPos: String.Pos.Raw   -- End position of the tactic.
 deriving ToJson
@@ -190,32 +213,55 @@ private def localDeclKindToString : LocalDeclKind → String
     nondep: some ldecls are treated like cdecls internally based on this flag, not sure exactly how important
 
   -/
-private def upLocalDeclRaw : LocalDecl → MetaM String  -- we need MetaM for pretty print
+private def buildLocalDeclarationTrace (localDecl : LocalDecl) : MetaM LocalDeclarationTrace := do  -- we need MetaM for pretty print
+  match localDecl with
   | .cdecl index fvarId userName type bi kind => do
     let typeFmt ← Meta.ppExpr type  -- The actual Lean ``Expr``
-    return s!"LocalDecl.cdecl index={index} fvarId={fvarId.name} userName={userName} binderInfo={binderInfoToString bi} kind={localDeclKindToString kind} type={typeFmt.pretty}"
+    let ldcl : LocalDeclarationTrace := {
+      index := index,
+      fvarId := fvarId.name.toString,
+      userName := userName.toString,
+      type := typeFmt.pretty,
+      kind := localDeclKindToString kind,
+      bi := some (binderInfoToString bi),
+      value := none,
+      nondep := none
+    }
+    return ldcl
   -- let declaration e.g. x : Nat x = 3
   | .ldecl index fvarId userName type value nondep kind => do
     let typeFmt ← Meta.ppExpr type
     let valueFmt ← Meta.ppExpr value
-    return s!"LocalDecl.ldecl index={index} fvarId={fvarId.name} userName={userName} nondep={nondep} kind={localDeclKindToString kind} type={typeFmt.pretty} value={valueFmt.pretty}"
+    let ldcl : LocalDeclarationTrace := {
+      index := index,
+      fvarId := fvarId.name.toString,
+      userName := userName.toString,
+      type := typeFmt.pretty,
+      kind := localDeclKindToString kind,
+      bi := none,
+      value := some valueFmt.pretty,
+      nondep := some nondep,
+    }
+    return ldcl
 
-private def upLocalContextRaw (lctx : LocalContext) : MetaM String :=  -- we need MetaM for pretty print
-  lctx.foldlM (init := "") fun s localDecl => do  -- start with localDecl from first
-    let localDeclStr ← upLocalDeclRaw localDecl  -- create string for single localDecl (cdecl or ldecl)
-    return addLine s ++ localDeclStr  -- accumulate in string s with newline after each localDecl
+private def buildLocalContext (lctx : LocalContext) : MetaM (Array LocalDeclarationTrace) :=  -- we need MetaM for pretty print
+  lctx.foldlM (init := #[]) fun s localDecl =>  -- start with localDecl from first
+    return s.push (← buildLocalDeclarationTrace localDecl)  -- accumulate in an array s
 
-private def jsonGoal (mvarId : MVarId) : MetaM String := do
+private def buildGoal (mvarId : MVarId) : MetaM (Option GoalTrace) := do
   match (← getMCtx).findDecl? mvarId with
-  | none          => return "unknown goal"
+  | none          => return none
   | some mvarDecl =>
     let lctx           := mvarDecl.lctx
 
     -- considers the current goals local context as the entire context there is (prevents alien context)
     Meta.withLCtx lctx mvarDecl.localInstances do
-      let lctxStr ← upLocalContextRaw lctx
-      Logging.logDebug s!"local context:\n{lctxStr}"
-      return lctxStr
+      let lctx ← buildLocalContext lctx
+      let goalTrace : GoalTrace := {
+        index := mvarId,
+        lctx := lctx
+      }
+      return some goalTrace
 
     -- let indent         := 2
     -- let lctx           := lctx.sanitizeNames.run' { options := (← getOptions) }
@@ -270,15 +316,29 @@ private def jsonGoal (mvarId : MVarId) : MetaM String := do
     --   | name           => return "case " ++ name.eraseMacroScopes.toString ++ "\n" ++ s
 
 -- TODO: Remove Stole this from LeanDojos ppGoals for now, will change where necessary
-def jsonGoals (ctx : ContextInfo) (goals : List MVarId) : IO String := do
+def buildGoals (ctx : ContextInfo) (goals : List MVarId) : IO (Array GoalTrace) := do
   if goals.isEmpty then
     Logging.logDebug "goals empty, returning empty JSON"
-    return "{}"
+    return #[]
   else
     Logging.logDebug "Goals found, creating "
-    let fmt := ctx.runMetaM {} (return Std.Format.prefixJoin "\n\n" (← goals.mapM (jsonGoal ·)))
-    let result := (← fmt).pretty.trimAscii.toString
-    return result
+    -- Want formatting to be
+    -- Structured State Before: [
+    -- Goal Info: [
+    --    LocalDecl: {
+    --      Info
+    --    }
+    --    LocalDecl: {
+    --      Info
+    --    }
+    -- ],
+    -- Goal Info: [
+    --    LocalDecl: {
+    --      Info
+    --    }
+    -- ]]
+    let goals ← ctx.runMetaM {} (goals.mapM buildGoal)
+    return goals.filterMap id |>.toArray
 
 
 end StructuredState
@@ -455,8 +515,8 @@ private def visitTacticInfo (ctx : ContextInfo) (ti : TacticInfo) (parent : Info
       let stateAfter ← Pp.ppGoals ctxAfter ti.goalsAfter
 
       -- we should add the structured state extraction here
-      let structuredStateBefore ← StructuredState.jsonGoals ctxBefore ti.goalsBefore
-      let structuredStateAfter ← StructuredState.jsonGoals ctxAfter ti.goalsAfter
+      let structuredStateBefore ← StructuredState.buildGoals ctxBefore ti.goalsBefore
+      let structuredStateAfter ← StructuredState.buildGoals ctxAfter ti.goalsAfter
 
       if stateBefore == "no goals" || stateBefore == stateAfter then
         pure ()

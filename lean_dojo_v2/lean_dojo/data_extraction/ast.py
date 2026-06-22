@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
@@ -14,6 +15,12 @@ from lean_dojo_v2.utils.common import (
 )
 
 from .lean import LeanFile, Pos
+
+# Define the fields that are not converted to strings, we want these to be JSON later
+JSON_XML_FIELDS = {
+    "structured_state_before",
+    "structured_state_after",
+}
 
 
 @dataclass(frozen=True)
@@ -73,7 +80,11 @@ class Node:
                 continue
             v = getattr(self, k)
             if v is not None:
-                v = escape(str(v), entities={'"': "&quot;"})
+                # In the structuredStateBefore/After case save it as a JSON and not as a string
+                if k in JSON_XML_FIELDS:
+                    v = json.dumps(v)
+                else:
+                    v = escape(str(v), entities={'"': "&quot;"})
                 tree.set(k, v)
 
         for child in self.children:
@@ -102,6 +113,10 @@ class Node:
                 if is_optional_type(field.type)
                 else field.type
             )
+            # In the structuredStateBefore/After case load it as a JSON and not as a string
+            if field.name in JSON_XML_FIELDS:
+                kwargs[field.name] = json.loads(v)
+                continue
             if tp is Pos:
                 kwargs[field.name] = Pos.from_str(v)
             elif tp is Path:
@@ -1303,8 +1318,8 @@ class TacticTacticseqbracketedNode(Node):
     state_before: Optional[str] = None
     state_after: Optional[str] = None
     # Added for JSON structure
-    structured_state_before: Optional[str] = None
-    structured_state_after: Optional[str] = None
+    structured_state_before: Optional[Any] = None
+    structured_state_after: Optional[Any] = None
     tactic: Optional[str] = None
 
     @classmethod
@@ -1569,8 +1584,8 @@ class OtherNode(Node):
     state_before: Optional[str] = None
     state_after: Optional[str] = None
     # Added for JSON structure
-    structured_state_before: Optional[str] = None
-    structured_state_after: Optional[str] = None
+    structured_state_before: Optional[Any] = None
+    structured_state_after: Optional[Any] = None
     tactic: Optional[str] = None
 
     @classmethod

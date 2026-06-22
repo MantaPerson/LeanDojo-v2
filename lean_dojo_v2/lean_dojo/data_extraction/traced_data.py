@@ -174,13 +174,13 @@ class TracedTactic:
         return self.ast.state_after
 
     @property
-    def structured_state_before(self) -> str:
+    def structured_state_before(self) -> Any:
         """Structured state before applying the tactic."""
         assert self.ast.structured_state_before is not None
         return self.ast.structured_state_before
 
     @property
-    def structured_state_after(self) -> str:
+    def structured_state_after(self) -> Any:
         """Structured state after applying the tactic."""
         assert self.ast.structured_state_after is not None
         return self.ast.structured_state_after
