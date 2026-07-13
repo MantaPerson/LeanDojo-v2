@@ -23,16 +23,26 @@ deriving instance ToJson for Position
 namespace LeanDojo
 
 /--
+Trace of a single Expr
+-/
+structure ExprTrace where
+  kind : String
+  pretty : String
+  data : Json
+deriving ToJson
+
+/--
 Trace of a single localDecl
 -/
 structure LocalDeclarationTrace where
   index: Nat  -- local context index (enumeration)
+  declType: String  -- either ldecl or cdecl
   fvarId: String  -- free variable ID for matching number to definition, this is done with lctx's fvarIdToDecl
   userName: String  -- user facing name
-  type: String  -- Lean Expr
+  type: Json  -- Lean Expr
   kind: String  -- kind of localDecl, see above
   bi: Option String  -- cdecl only: binder info like type, see above
-  value: Option String  -- ldecl only: value of the let expr, e.g. 3
+  value: Option Json  -- ldecl only: value of the let expr, e.g. 3
   nondep: Option Bool  -- ldecl only: some ldecls are treated like cdecls internally based on this flag, not sure exactly how important
 deriving ToJson
 
@@ -191,6 +201,83 @@ private def localDeclKindToString : LocalDeclKind → String
   | .implDetail => "implDetail"  -- e.g. only locally defined functions of form ``fun f``
   | .auxDecl    => "auxDecl"  -- mainly used for recursive functions, stand in for the function name that is defined
 
+private def exprTypeToString : Expr → String
+  -- Expr types _ stands in for possible arguments they require e.g. bvar is type Nat → Expr so we spoof the Nat
+  | .bvar _           => "bvar"
+  | .fvar _           => "fvar"
+  | .mvar _           => "mvar"
+  | .sort _           => "sort"
+  | .const _ _        => "const"
+  | .app _ _          => "app"
+  | .lam _ _ _ _      => "lam"
+  | .forallE _ _ _ _  => "forallE"
+  | .letE _ _ _ _ _   => "letE"
+  | .lit _            => "lit"
+  | .mdata _ _        => "mdata"
+  | .proj _ _ _       => "proj"
+
+private def jsonKind (kind : String) (fields : List (String × Json) := []) : Json :=
+  Json.mkObj (("kind", Json.str kind) :: fields)
+
+partial def exprToJson : Expr → Json
+  | .bvar i =>
+      jsonKind "bvar" [("index", toJson i)]
+  | .fvar id =>
+      jsonKind "fvar" [("fvarId", Json.str id.name.toString)]
+  | .mvar id =>
+      jsonKind "mvar" [("mvarId", Json.str id.name.toString)]
+  | .sort u =>
+      jsonKind "sort" [("level", Json.str (toString u))]
+  | .const name levels =>
+      jsonKind "const" [
+        ("name", Json.str name.toString),
+        ("levels", toJson (levels.map fun u => toString u))
+      ]
+  | .app fn arg =>
+      jsonKind "app" [("fn", exprToJson fn), ("arg", exprToJson arg)]
+  | .lam name type body bi =>
+      jsonKind "lam" [
+        ("name", Json.str name.toString),
+        ("type", exprToJson type),
+        ("body", exprToJson body),
+        ("bi", Json.str (binderInfoToString bi))
+      ]
+  | .forallE name type body bi =>
+      jsonKind "forallE" [
+        ("name", Json.str name.toString),
+        ("type", exprToJson type),
+        ("body", exprToJson body),
+        ("bi", Json.str (binderInfoToString bi))
+      ]
+  | .letE name type value body nondep =>
+      jsonKind "letE" [
+        ("name", Json.str name.toString),
+        ("type", exprToJson type),
+        ("value", exprToJson value),
+        ("body", exprToJson body),
+        ("nondep", toJson nondep)
+      ]
+  | .lit (.natVal n) =>
+      jsonKind "lit" [("literalKind", Json.str "natVal"), ("value", toJson n)]
+  | .lit (.strVal s) =>
+      jsonKind "lit" [("literalKind", Json.str "strVal"), ("value", Json.str s)]
+  | .mdata _ e =>
+      jsonKind "mdata" [("expr", exprToJson e)]
+  | .proj typeName idx struct =>
+      jsonKind "proj" [
+        ("typeName", Json.str typeName.toString),
+        ("idx", toJson idx),
+        ("struct", exprToJson struct)
+      ]
+
+private def buildExprTrace (expr : Expr) : MetaM ExprTrace := do
+  let exprFmt ← Meta.ppExpr expr  -- The actual Lean ``Expr``
+  let exprTrace : ExprTrace := {
+    kind := exprTypeToString expr
+    pretty := exprFmt.pretty
+    data := exprToJson expr
+  }
+  return exprTrace
 
   /--
   A local declaration is any information like x := 3 or x : Nat, i.e. info in the local context of a goal
@@ -216,30 +303,30 @@ private def localDeclKindToString : LocalDeclKind → String
 private def buildLocalDeclarationTrace (localDecl : LocalDecl) : MetaM LocalDeclarationTrace := do  -- we need MetaM for pretty print
   match localDecl with
   | .cdecl index fvarId userName type bi kind => do
-    let typeFmt ← Meta.ppExpr type  -- The actual Lean ``Expr``
-    let ldcl : LocalDeclarationTrace := {
+    let cdcl : LocalDeclarationTrace := {
+
       index := index,
+      declType := "cdecl",
       fvarId := fvarId.name.toString,
       userName := userName.toString,
-      type := typeFmt.pretty,
+      type := exprToJson type,
       kind := localDeclKindToString kind,
       bi := some (binderInfoToString bi),
       value := none,
       nondep := none
     }
-    return ldcl
+    return cdcl
   -- let declaration e.g. x : Nat x = 3
   | .ldecl index fvarId userName type value nondep kind => do
-    let typeFmt ← Meta.ppExpr type
-    let valueFmt ← Meta.ppExpr value
     let ldcl : LocalDeclarationTrace := {
       index := index,
+      declType := "ldecl",
       fvarId := fvarId.name.toString,
       userName := userName.toString,
-      type := typeFmt.pretty,
+      type := exprToJson type,
       kind := localDeclKindToString kind,
       bi := none,
-      value := some valueFmt.pretty,
+      value := some (exprToJson value),
       nondep := some nondep,
     }
     return ldcl
@@ -263,57 +350,6 @@ private def buildGoal (mvarId : MVarId) : MetaM (Option GoalTrace) := do
       }
       return some goalTrace
 
-    -- let indent         := 2
-    -- let lctx           := lctx.sanitizeNames.run' { options := (← getOptions) }
-    -- Meta.withLCtx lctx mvarDecl.localInstances do
-    --   -- The followint two `let rec`s are being used to control the generated code size.
-    --   -- Then should be remove after we rewrite the compiler in Lean
-    --   let rec pushPending (ids : List Name) (type? : Option Expr) (s : String) : MetaM String := do
-    --     if ids.isEmpty then
-    --       return s
-    --     else
-    --       let s := addLine s
-    --       match type? with
-    --       | none      => return s
-    --       | some type =>
-    --         let typeFmt ← Meta.ppExpr type
-    --         return (s ++ (Format.joinSep ids.reverse (format " ") ++ " :" ++ Format.nest indent (Format.line ++ typeFmt)).group).pretty
-    --   let rec ppVars (varNames : List Name) (prevType? : Option Expr) (s : String) (localDecl : LocalDecl) : MetaM (List Name × Option Expr × String) := do
-    --     match localDecl with
-    --     | .cdecl _ _ varName type _ _ =>
-    --       let varName := varName.simpMacroScopes
-    --       let type ← instantiateMVars type
-    --       if prevType? == none || prevType? == some type then
-    --         return (varName :: varNames, some type, s)
-    --       else do
-    --         let s ← pushPending varNames prevType? s
-    --         return ([varName], some type, s)
-    --     | .ldecl _ _ varName type val _ _ => do
-    --       let varName := varName.simpMacroScopes
-    --       let s ← pushPending varNames prevType? s
-    --       let s  := addLine s
-    --       let type ← instantiateMVars type
-    --       let typeFmt ← Meta.ppExpr type
-    --       let mut fmtElem  := format varName ++ " : " ++ typeFmt
-    --       let val ← instantiateMVars val
-    --       let valFmt ← Meta.ppExpr val
-    --       fmtElem := fmtElem ++ " :=" ++ Format.nest indent (Format.line ++ valFmt)
-    --       let s := s ++ fmtElem.group.pretty
-    --       return ([], none, s)
-    --   let (varNames, type?, s) ← lctx.foldlM (init := ([], none, "")) fun (varNames, prevType?, s) (localDecl : LocalDecl) =>
-    --      -- for structuredStateBefore/After we want to keep these by default
-    --      if localDecl.isAuxDecl || localDecl.isImplementationDetail then
-    --        -- Ignore auxiliary declarations and implementation details.
-    --        return (varNames, prevType?, s)
-    --      else
-    --        ppVars varNames prevType? s localDecl
-    --   let s ← pushPending varNames type? s
-    --   let goalTypeFmt ← Meta.ppExpr (← instantiateMVars mvarDecl.type)
-    --   let goalFmt := Meta.getGoalPrefix mvarDecl ++ Format.nest indent goalTypeFmt
-    --   let s := s ++ "\n" ++ goalFmt.pretty
-    --   match mvarDecl.userName with
-    --   | Name.anonymous => return s
-    --   | name           => return "case " ++ name.eraseMacroScopes.toString ++ "\n" ++ s
 
 -- TODO: Remove Stole this from LeanDojos ppGoals for now, will change where necessary
 def buildGoals (ctx : ContextInfo) (goals : List MVarId) : IO (Array GoalTrace) := do
@@ -322,21 +358,6 @@ def buildGoals (ctx : ContextInfo) (goals : List MVarId) : IO (Array GoalTrace) 
     return #[]
   else
     Logging.logDebug "Goals found, creating "
-    -- Want formatting to be
-    -- Structured State Before: [
-    -- Goal Info: [
-    --    LocalDecl: {
-    --      Info
-    --    }
-    --    LocalDecl: {
-    --      Info
-    --    }
-    -- ],
-    -- Goal Info: [
-    --    LocalDecl: {
-    --      Info
-    --    }
-    -- ]]
     let goals ← ctx.runMetaM {} (goals.mapM buildGoal)
     return goals.filterMap id |>.toArray
 
