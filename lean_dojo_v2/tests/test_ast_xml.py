@@ -85,6 +85,11 @@ def test_structured_state_fields_round_trip_as_json(monkeypatch):
                     "nondep": None,
                 }
             ],
+            "target": {
+                "kind": "const",
+                "pretty": "Nat",
+                "data": {"kind": "const", "name": "Nat", "levels": []},
+            },
         }
     ]
     node = ast.OtherNode(

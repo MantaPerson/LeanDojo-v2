@@ -50,9 +50,9 @@ deriving ToJson
 Trace of a single goal
 -/
 structure GoalTrace where
-  -- will contain additional info at a later point
   index: MVarId  -- enumeration of goals
   lctx: Array LocalDeclarationTrace  -- List of localDecls for this goal, i.e. local context
+  target: ExprTrace  -- target expression of this goal
 deriving ToJson
 
 /--
@@ -344,14 +344,15 @@ private def buildGoal (mvarId : MVarId) : MetaM (Option GoalTrace) := do
     -- considers the current goals local context as the entire context there is (prevents alien context)
     Meta.withLCtx lctx mvarDecl.localInstances do
       let lctx ← buildLocalContext lctx
+      let target ← buildExprTrace mvarDecl.type
       let goalTrace : GoalTrace := {
         index := mvarId,
-        lctx := lctx
+        lctx := lctx,
+        target := target
       }
       return some goalTrace
 
 
--- TODO: Remove Stole this from LeanDojos ppGoals for now, will change where necessary
 def buildGoals (ctx : ContextInfo) (goals : List MVarId) : IO (Array GoalTrace) := do
   if goals.isEmpty then
     Logging.logDebug "goals empty, returning empty JSON"
