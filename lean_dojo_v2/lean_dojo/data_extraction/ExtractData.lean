@@ -271,6 +271,7 @@ partial def exprToJson : Expr → Json
       ]
 
 private def buildExprTrace (expr : Expr) : MetaM ExprTrace := do
+  let expr ← instantiateMVars expr
   let exprFmt ← Meta.ppExpr expr  -- The actual Lean ``Expr``
   let exprTrace : ExprTrace := {
     kind := exprTypeToString expr
@@ -303,6 +304,7 @@ private def buildExprTrace (expr : Expr) : MetaM ExprTrace := do
 private def buildLocalDeclarationTrace (localDecl : LocalDecl) : MetaM LocalDeclarationTrace := do  -- we need MetaM for pretty print
   match localDecl with
   | .cdecl index fvarId userName type bi kind => do
+    let type ← instantiateMVars type
     let cdcl : LocalDeclarationTrace := {
 
       index := index,
@@ -318,6 +320,8 @@ private def buildLocalDeclarationTrace (localDecl : LocalDecl) : MetaM LocalDecl
     return cdcl
   -- let declaration e.g. x : Nat x = 3
   | .ldecl index fvarId userName type value nondep kind => do
+    let type ← instantiateMVars type
+    let value ← instantiateMVars value
     let ldcl : LocalDeclarationTrace := {
       index := index,
       declType := "ldecl",
