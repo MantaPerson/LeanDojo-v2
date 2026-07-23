@@ -586,7 +586,10 @@ private def visitTacticInfo (ctx : ContextInfo) (ti : TacticInfo) (parent : Info
       let structuredStateBefore ← StructuredState.buildGoals ctxBefore fullScopeGoalsBefore
       let structuredStateAfter ← StructuredState.buildGoals ctxAfter fullScopeGoalsAfter
 
-      if stateBefore == "no goals" || stateBefore == stateAfter then
+      -- Pretty states only show the locally focused goals. Filter no-ops using
+      -- the complete structured frontier so hidden sibling changes are kept.
+      if stateBefore == "no goals" ||
+          toJson structuredStateBefore == toJson structuredStateAfter then
         pure ()
       else
         let some posBefore := ti.stx.getPos? true | pure ()
