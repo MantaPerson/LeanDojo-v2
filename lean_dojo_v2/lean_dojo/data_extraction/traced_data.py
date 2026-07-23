@@ -42,6 +42,8 @@ from .ast import (
     OtherNode,
     TacticTacticseq1IndentedNode,
     TacticTacticseqbracketedNode,
+    TermBytacticNode,
+    get_focus_aware_tactic_nodes,
     is_leaf,
     is_mutual_lean4,
     is_potential_premise_lean4,
@@ -390,6 +392,8 @@ class TracedTheorem:
     def get_traced_tactics(self, atomic_only: bool = False) -> List[TracedTactic]:
         """Return a list of traced tactics in the proof."""
         tacs = self._get_traced_tactics_lean4(atomic_only)
+        if atomic_only:
+            return tacs
 
         # Deduplicate.
         signatures = set()
@@ -407,6 +411,19 @@ class TracedTheorem:
     ) -> List[TracedTactic]:
         tacs = []
 
+        def add_tactic(tac_node: Node) -> None:
+            # used multiple times so made a tactic
+            if hasattr(tac_node, "state_before") and tac_node.state_before is not None:
+                tacs.append(TracedTactic(tac_node, self))
+
+        if atomic_only:
+            proof_node = self.get_proof_node()
+            if not isinstance(proof_node, TermBytacticNode):
+                return []
+            for tac_node in get_focus_aware_tactic_nodes(proof_node):
+                add_tactic(tac_node)
+            return tacs
+
         def _callback(node, _):
             if not isinstance(
                 node,
@@ -416,13 +433,9 @@ class TracedTheorem:
                 ),
             ):
                 return
-            for tac_node in node.get_tactic_nodes(atomic_only):
-                if (
-                    hasattr(tac_node, "state_before")
-                    and tac_node.state_before is not None
-                ):
-                    # Tactics outside theorem/lemma definitions are not recorded.
-                    tacs.append(TracedTactic(tac_node, self))
+            for tac_node in node.get_tactic_nodes(atomic_only=False):
+                # Tactics outside theorem/lemma definitions are not recorded.
+                add_tactic(tac_node)
 
         self.ast.traverse_preorder(_callback, node_cls=None)
         return tacs
@@ -1093,16 +1106,16 @@ class TracedRepo:
                 assert tf.path == path and tf.root_dir == self.root_dir
                 assert tf.traced_repo is None or tf.traced_repo is self
                 assert path in lean_files
-                assert (
-                    to_dep_path(self.root_dir, path, self.repo) in path_files
-                ), to_dep_path(self.root_dir, path, self.repo)
-                assert (
-                    to_json_path(self.root_dir, path, self.repo) in json_files
-                ), to_json_path(self.root_dir, path, self.repo)
+                assert to_dep_path(self.root_dir, path, self.repo) in path_files, (
+                    to_dep_path(self.root_dir, path, self.repo)
+                )
+                assert to_json_path(self.root_dir, path, self.repo) in json_files, (
+                    to_json_path(self.root_dir, path, self.repo)
+                )
                 if len(xml_files) > 0:
-                    assert (
-                        to_xml_path(self.root_dir, path, self.repo) in xml_files
-                    ), to_xml_path(self.root_dir, path, self.repo)
+                    assert to_xml_path(self.root_dir, path, self.repo) in xml_files, (
+                        to_xml_path(self.root_dir, path, self.repo)
+                    )
 
     @classmethod
     def from_traced_files(

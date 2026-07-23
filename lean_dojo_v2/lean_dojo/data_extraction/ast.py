@@ -1384,6 +1384,91 @@ def contains_tactic(node: Node) -> bool:
     return result
 
 
+def _is_single_execution_focus_wrapper(node: Node) -> bool:
+    """
+    True if the nesting should be descended into, False otherwise.
+    """
+    # Only `{ ... }` is a transparent focus block. Other bracketed tactic
+    # syntax must remain one outer tactic.
+    if isinstance(node, TacticTacticseqbracketedNode):
+        return (
+            bool(node.children)
+            and isinstance(node.children[0], AtomNode)
+            and node.children[0].val == "{"
+        )
+
+    if not isinstance(node, OtherNode):
+        return False
+    # These wrappers execute their tactic sequence once on a selected goal, so
+    # their body tactics can be represented as individual transitions.
+    if node.kind in {
+        "Lean.cdot",
+        "Lean.Parser.Tactic.focus",
+        "Lean.Parser.Tactic.«tacticNext_=>_»",
+    }:
+        return True
+
+    if node.kind == "Lean.Parser.Tactic.case":
+        header, _, _ = (node.tactic or "").partition("=>")
+        # A multi-tag case can apply the same body more than once. Keep it
+        # atomic until extraction records each execution separately.
+        return "|" not in header
+
+    return False
+
+
+def get_focus_aware_tactic_nodes(proof_node: TermBytacticNode) -> List[Node]:
+    """Select theorem-level tactics inside single-execution focus wrappers.
+
+    Nested tactic proofs and repeated combinators remain part of their outer
+    tactic because this traversal only enters recognized focus wrappers like bullets, focus, etc.
+    """
+
+    selected: List[Node] = []
+
+    def body_sequences(node: Node) -> List[Node]:
+        # A sequence is already the boundary consumed by `select`; returning
+        # it directly also prevents discovery of its nested sequences twice.
+        if isinstance(node, TacticTacticseqNode):
+            return [node]
+        if isinstance(node, TacticTacticseqbracketedNode):
+            return [node]
+
+        sequences: List[Node] = []
+
+        def visit(current: Node) -> None:
+            # A term-level `by` starts a separate proof. Its tactics belong to
+            # the enclosing outer tactic, not to this theorem-level sequence.
+            if isinstance(current, TermBytacticNode):
+                return
+            if isinstance(current, TacticTacticseqNode):
+                sequences.append(current)
+                return
+            for child in current.children:
+                visit(child)
+
+        for child in node.children:
+            visit(child)
+        return sequences
+
+    def select(sequence: Node) -> None:
+        # Read the direct tactics first; this function, rather than LeanDojo's
+        # generic atomic traversal, decides which wrappers are safe to enter.
+        for tactic in sequence.get_tactic_nodes(atomic_only=False):
+            if _is_single_execution_focus_wrapper(tactic):
+                for body in body_sequences(tactic):
+                    select(body)
+            else:
+                # Ordinary tactics and unsupported/repeating wrappers stay as a
+                # single transition, including any nested tactic syntax.
+                selected.append(tactic)
+
+    for child in proof_node.children:
+        for sequence in body_sequences(child):
+            select(sequence)
+    return selected
+
+
 @dataclass(frozen=True)
 class ModuleHeaderNode(Node):
     @classmethod

@@ -116,3 +116,121 @@ def test_structured_state_fields_round_trip_as_json(monkeypatch):
     assert loaded.structured_state_before == []
     assert isinstance(loaded.structured_state_after, list)
     assert loaded.structured_state_after == structured_after
+
+
+def test_focus_aware_tactic_selection(monkeypatch):
+    ast = _load_ast_module(monkeypatch)
+
+    def tactic(kind, text, children=None):
+        return ast.OtherNode(
+            None,
+            Pos(1, 1),
+            Pos(1, 2),
+            children or [],
+            kind=kind,
+            tactic=text,
+        )
+
+    def sequence(*tactics):
+        separated = []
+        for node in tactics:
+            if separated:
+                separated.append(ast.NullNode(None, None, None, []))
+            separated.append(node)
+        indented = ast.TacticTacticseq1IndentedNode(
+            None,
+            None,
+            None,
+            [ast.NullNode(None, None, None, separated)],
+        )
+        return ast.TacticTacticseqNode(None, None, None, [indented])
+
+    nested_term_tactic = tactic("Lean.Parser.Tactic.exact", "inner exact")
+    nested_proof = ast.TermBytacticNode(
+        None, None, None, [sequence(nested_term_tactic)]
+    )
+    outer_exact = tactic(
+        "Lean.Parser.Tactic.exact",
+        "exact (by inner exact)",
+        [nested_proof],
+    )
+
+    bullet_inner = tactic("Lean.Parser.Tactic.exact", "bullet exact")
+    bullet = tactic("Lean.cdot", "· bullet exact", [sequence(bullet_inner)])
+
+    focus_inner = tactic("Lean.Parser.Tactic.exact", "focus exact")
+    focus = tactic(
+        "Lean.Parser.Tactic.focus",
+        "focus focus exact",
+        [sequence(focus_inner)],
+    )
+
+    next_inner = tactic("Lean.Parser.Tactic.exact", "next exact")
+    next_wrapper = tactic(
+        "Lean.Parser.Tactic.«tacticNext_=>_»",
+        "next => next exact",
+        [sequence(next_inner)],
+    )
+
+    brace_inner = tactic("Lean.Parser.Tactic.exact", "brace exact")
+    brace = ast.TacticTacticseqbracketedNode(
+        None,
+        None,
+        None,
+        [
+            ast.AtomNode(None, None, None, [], "", "", "{"),
+            ast.NullNode(None, None, None, [brace_inner]),
+            ast.AtomNode(None, None, None, [], "", "", "}"),
+        ],
+    )
+
+    repeated_inner = tactic("Lean.Parser.Tactic.assumption", "assumption")
+    repeated = tactic(
+        "Lean.Parser.Tactic.allGoals",
+        "all_goals assumption",
+        [sequence(repeated_inner)],
+    )
+
+    case_inner = tactic("Lean.Parser.Tactic.exact", "case exact")
+    single_case = tactic(
+        "Lean.Parser.Tactic.case",
+        "case left => case exact",
+        [sequence(case_inner)],
+    )
+    repeated_case_inner = tactic("Lean.Parser.Tactic.exact", "repeated case exact")
+    repeated_case = tactic(
+        "Lean.Parser.Tactic.case",
+        "case left | right => repeated case exact",
+        [sequence(repeated_case_inner)],
+    )
+
+    proof = ast.TermBytacticNode(
+        None,
+        None,
+        None,
+        [
+            sequence(
+                outer_exact,
+                bullet,
+                focus,
+                next_wrapper,
+                brace,
+                repeated,
+                single_case,
+                repeated_case,
+            )
+        ],
+    )
+
+    selected = ast.get_focus_aware_tactic_nodes(proof)
+
+    assert selected == [
+        outer_exact,
+        bullet_inner,
+        focus_inner,
+        next_inner,
+        brace_inner,
+        repeated,
+        case_inner,
+        repeated_case,
+    ]
