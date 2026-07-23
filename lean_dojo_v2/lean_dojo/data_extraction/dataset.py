@@ -183,7 +183,8 @@ def export_proofs(
                 # Track unique theorems by their identity
                 unique_theorems.add(id(theorem))
 
-                # Filter out tactics with "no goals" or containing "·"
+                # Export tactics inside supported focus constructs without also
+                # exporting their control wrappers.
                 tactics = [
                     {
                         "tactic": tactic.tactic,
@@ -193,8 +194,8 @@ def export_proofs(
                         "structured_state_before": tactic.structured_state_before,
                         "structured_state_after": tactic.structured_state_after,
                     }
-                    for tactic in theorem.get_traced_tactics()
-                    if (tactic.state_before != "no goals" and "·" not in tactic.tactic)
+                    for tactic in theorem.get_traced_tactics(atomic_only=True)
+                    if tactic.state_before != "no goals"
                 ]
                 num_tactics += len(tactics)
 
