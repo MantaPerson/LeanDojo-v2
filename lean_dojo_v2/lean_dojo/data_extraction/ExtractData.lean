@@ -513,10 +513,50 @@ end Path
 namespace Traversal
 
 
+private def appendMissingGoals (goals newGoals : List MVarId) : List MVarId :=
+  -- appends the newGoals to goals which are not already in it, basically list(union(goals, newGoals))
+  -- appending prevents the focused goal from changing
+  newGoals.foldl (init := goals) fun goals goal =>
+    if goals.contains goal then goals else goals ++ [goal]
+
+
+/--
+Reconstruct goals hidden by an enclosing focus operation, e.g. a bullet: •
+
+The tactic's locally visible goals remain first. Goals saved by the nearest
+ancestor (i.e.an outer scope of a focused goal) are appended before goals saved by outer ancestors.
+Goals removed by the tactic, assigned goals, and goals unavailable in the endpoint metavariable
+context are omitted.
+-/
+private def reconstructFullScopeGoals
+    (ctx : ContextInfo) (goals localGoalsBefore : List MVarId)
+    (ancestors : List TacticInfo) : IO (List MVarId) := do
+
+  -- In ancestor order going outward in scope append their goals
+  -- e.g. if we have two bullets it would go outward to: bullet -> outer state -> further out state
+  let candidates := ancestors.foldl (init := goals) fun goals ancestor =>
+    appendMissingGoals goals ancestor.goalsBefore
+
+  -- keep those goals that either exist after the tactic or were newly appended (come from outer scope)
+  -- those that were solved by the tactic are filtered out
+  let candidates := candidates.filter fun goal =>
+    goals.contains goal || !localGoalsBefore.contains goal
+
+  -- Keep the candidate only if Lean currently knows it and it is still an unfilled metavariable.
+  -- Removes p ∧ q goal after e.g. And.intro splits the goal into subgoals
+  ctx.runMetaM {} do
+    let mctx ← getMCtx
+    candidates.filterM fun goal =>
+      match mctx.findDecl? goal with
+      | none => pure false
+      | some _ => not <$> goal.isAssigned
+
+
 /--
 Extract tactic information from `TacticInfo` in `InfoTree`.
 -/
-private def visitTacticInfo (ctx : ContextInfo) (ti : TacticInfo) (parent : InfoTree) : TraceM Unit := do
+private def visitTacticInfo (ctx : ContextInfo) (ti : TacticInfo) (parent : InfoTree)
+    (ancestors : List TacticInfo) : TraceM Unit := do
   match ti.stx.getKind with
   | ``Lean.Parser.Term.byTactic =>
     match ti.stx with
@@ -537,12 +577,14 @@ private def visitTacticInfo (ctx : ContextInfo) (ti : TacticInfo) (parent : Info
     | ``Lean.Parser.Tactic.tacticSeq1Indented | ``Lean.Parser.Tactic.tacticSeqBracketed | ``Lean.Parser.Tactic.rewriteSeq =>
       let ctxBefore := { ctx with mctx := ti.mctxBefore }
       let ctxAfter := { ctx with mctx := ti.mctxAfter }
+      let fullScopeGoalsBefore ← reconstructFullScopeGoals ctxBefore ti.goalsBefore ti.goalsBefore ancestors
+      let fullScopeGoalsAfter ← reconstructFullScopeGoals ctxAfter ti.goalsAfter ti.goalsBefore ancestors
       let stateBefore ← Pp.ppGoals ctxBefore ti.goalsBefore
       let stateAfter ← Pp.ppGoals ctxAfter ti.goalsAfter
 
       -- we should add the structured state extraction here
-      let structuredStateBefore ← StructuredState.buildGoals ctxBefore ti.goalsBefore
-      let structuredStateAfter ← StructuredState.buildGoals ctxAfter ti.goalsAfter
+      let structuredStateBefore ← StructuredState.buildGoals ctxBefore fullScopeGoalsBefore
+      let structuredStateAfter ← StructuredState.buildGoals ctxAfter fullScopeGoalsAfter
 
       if stateBefore == "no goals" || stateBefore == stateAfter then
         pure ()
@@ -612,24 +654,31 @@ private def visitTermInfo (ti : TermInfo) (env : Environment) : TraceM Unit := d
     }
 
 
-private def visitInfo (ctx : ContextInfo) (i : Info) (parent : InfoTree) (env : Environment) : TraceM Unit := do
+private def visitInfo (ctx : ContextInfo) (i : Info) (parent : InfoTree) (env : Environment)
+    (ancestors : List TacticInfo) : TraceM Unit := do
   match i with
-  | .ofTacticInfo ti => visitTacticInfo ctx ti parent
+  | .ofTacticInfo ti => visitTacticInfo ctx ti parent ancestors
   | .ofTermInfo ti => visitTermInfo ti env
   | _ => pure ()
 
 
 private partial def traverseTree (ctx: ContextInfo) (tree : InfoTree)
-(parent : InfoTree) (env : Environment) : TraceM Unit := do
+(parent : InfoTree) (env : Environment) (ancestors : List TacticInfo := []) : TraceM Unit := do
   match tree with
   | .context ctx' t =>
     match ctx'.mergeIntoOuter? ctx with
-    | some ctx' => traverseTree ctx' t tree env
+    | some ctx' => traverseTree ctx' t tree env ancestors
     | none => panic! "fail to synthesis contextInfo when traversing infoTree"
   | .node i children =>
-    visitInfo ctx i parent env
+    visitInfo ctx i parent env ancestors
+    -- If the child node contains tactic info it receives the ancestral (outer scope) info as well
+    let childAncestors := match i with
+      | .ofTacticInfo ti =>
+        if ti.stx.getKind == ``Lean.Parser.Term.byTactic then [ti]
+        else ti :: ancestors
+      | _ => ancestors
     for x in children do
-      traverseTree ctx x tree env
+      traverseTree ctx x tree env childAncestors
   | _ => pure ()
 
 
